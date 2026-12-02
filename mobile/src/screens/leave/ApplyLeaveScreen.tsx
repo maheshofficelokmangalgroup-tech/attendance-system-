@@ -117,7 +117,7 @@ export const ApplyLeaveScreen = ({ navigation }: any) => {
     setIsSubmitting(true);
 
     try {
-      await apiClient.post("/leaves/apply", {
+      const { data } = await apiClient.post("/leaves/apply", {
         leave_type_id: selectedTypeId,
         from_date: fromDate,
         to_date: toDate,
@@ -126,7 +126,7 @@ export const ApplyLeaveScreen = ({ navigation }: any) => {
       });
 
       hapticSuccess();
-      showAlert("Leave application submitted successfully!");
+      showAlert(data?.policy_note ?? "Leave application submitted successfully!");
       navigation.goBack();
     } catch (e: any) {
       hapticError();
@@ -209,6 +209,9 @@ export const ApplyLeaveScreen = ({ navigation }: any) => {
                   : `Available: ${selectedBalance.balance_days} days remaining`}
                 {selectedBalance.max_consecutive_days
                   ? ` · max ${selectedBalance.max_consecutive_days} consecutive day(s) per request`
+                  : ""}
+                {["CL", "SL"].includes(selectedBalance.leave_type_code ?? "")
+                  ? " · only 1 paid CL/SL per month, extra days become PWL (unpaid)"
                   : ""}
               </Text>
             </View>

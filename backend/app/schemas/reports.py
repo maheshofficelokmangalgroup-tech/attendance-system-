@@ -50,7 +50,9 @@ class MusterRollRow(BaseModel):
     days: Dict[int, str]  # day 1..31 -> "P" | "A" | "L" | "HD" | "OL" | "HO" | "WO"
     total_present: float = 0.0
     total_absent: float = 0.0
-    total_leave: float = 0.0
+    total_leave: float = 0.0   # paid leave days
+    total_pwl: float = 0.0     # leave without pay days
+    total_holiday: float = 0.0
     late_count: int = 0
     late_penalty_days: float = 0.0
 

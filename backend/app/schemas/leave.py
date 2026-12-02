@@ -148,6 +148,8 @@ class LeaveResponse(BaseModel):
     # approver's context — populated at response-build time, not stored.
     applicant_balance_days: Optional[float] = None
     applicant_used_days: Optional[float] = None
+    # Set only on the apply response when days were recorded as PWL.
+    policy_note: Optional[str] = None
     applied_by: int
     first_approver_id: Optional[int]
     first_approval_status: str

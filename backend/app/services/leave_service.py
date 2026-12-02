@@ -3,6 +3,7 @@ Leave Service — Balances, Accruals, Multi-Stage Approval Chain, LWP Fallback, 
 """
 from __future__ import annotations
 import math
+from calendar import monthrange
 from datetime import date, datetime, timedelta, timezone
 from typing import List, Optional, Tuple
 
@@ -11,7 +12,7 @@ from sqlalchemy.orm import Session
 
 from app.models.leave import (
     Leave, LeaveBalance, LeaveType, LeaveStatusEnum,
-    LeaveApprovalStatusEnum, CompOff, AccrualTypeEnum,
+    LeaveApprovalStatusEnum, CompOff, AccrualTypeEnum, Holiday,
 )
 from app.models.attendance import Attendance, AttendanceStatusEnum
 from app.models.notification import Notification
@@ -25,6 +26,7 @@ from app.schemas.leave import (
     LeaveBalanceAdjustRequest,
 )
 from app.schemas.common import PaginatedResponse
+from app.utils.leave_policy import MONTHLY_CAPPED_CODES, MONTHLY_PAID_LEAVE_LIMIT, PWL_CODE
 from app.utils.timezone import today_ist
 
 
@@ -160,6 +162,12 @@ class LeaveService:
             _d += timedelta(days=1)
 
         effective_total_days = max(0.0, payload.total_days - sundays_in_range)
+        holidays = self._holiday_dates(employee.company_id, payload.from_date, payload.to_date)
+        working_dates = [
+            payload.from_date + timedelta(days=i)
+            for i in range((payload.to_date - payload.from_date).days + 1)
+        ]
+        working_dates = [d for d in working_dates if d.weekday() != 6 and d not in holidays]
         if effective_total_days <= 0:
             raise HTTPException(
                 status_code=status.HTTP_400_BAD_REQUEST,
@@ -200,28 +208,44 @@ class LeaveService:
                 detail=f"{lt.name} must be applied for within a single month — it expires at the end of the month it's earned in.",
             )
 
+        # Split the request into segments of (from, to, days, is_paid). Only
+        # CL/SL are capped per month; other types stay a single segment.
+        if lt.code in MONTHLY_CAPPED_CODES:
+            if not working_dates:
+                raise HTTPException(
+                    status_code=status.HTTP_400_BAD_REQUEST,
+                    detail="This date range only covers Sunday(s)/holiday(s) — there are no leave days to apply for.",
+                )
+            segments = self._split_by_monthly_cap(employee_id, employee.company_id, payload, working_dates)
+        else:
+            segments = [(payload.from_date, payload.to_date, effective_total_days, True)]
+        over_cap_days = sum(seg[2] for seg in segments if not seg[3])
+
         year = payload.from_date.year
         month = self._balance_period(lt, payload.from_date)
         balance_entry = self.repo.get_or_create_balance(employee_id, lt.id, year, float(lt.days_per_year), month=month)
 
         # Check balance if leave type is paid & requires balance
-        effective_leave_type = lt
+        paid_days = sum(seg[2] for seg in segments if seg[3])
         used_lwp_fallback = False
-        if lt.is_paid and float(balance_entry.balance_days) < effective_total_days:
-            # Fall back to PWL: redirect the request onto the unpaid leave type
-            # instead of creating it against the (insufficient) original type.
-            lwp_type = (
+        if lt.is_paid and paid_days > 0 and float(balance_entry.balance_days) < paid_days:
+            used_lwp_fallback = True
+            segments = [(payload.from_date, payload.to_date, sum(seg[2] for seg in segments), False)]
+
+        # Fall back to PWL: days over the monthly cap, or beyond the balance,
+        # are recorded against the unpaid leave type.
+        pwl_type = None
+        if any(not seg[3] for seg in segments):
+            pwl_type = (
                 self.db.query(LeaveType)
-                .filter(LeaveType.company_id == employee.company_id, LeaveType.code == "PWL")
+                .filter(LeaveType.company_id == employee.company_id, LeaveType.code == PWL_CODE)
                 .first()
             )
-            if not lwp_type:
+            if not pwl_type:
                 raise HTTPException(
                     status_code=status.HTTP_400_BAD_REQUEST,
-                    detail=f"Insufficient {lt.name} balance. Available: {balance_entry.balance_days} days, Requested: {effective_total_days} days.",
+                    detail=f"These days exceed your paid {lt.name} allowance and no Leave Without Pay type is configured. Please contact HR.",
                 )
-            effective_leave_type = lwp_type
-            used_lwp_fallback = True
 
         # Reserve balance immediately at apply time (not only on final
         # approval) — otherwise several simultaneous pending requests against
@@ -229,57 +253,138 @@ class LeaveService:
         # collectively be approved past the annual quota. The employee also
         # sees their remaining balance drop the moment they apply, before any
         # approval happens.
-        effective_balance = (
-            balance_entry if effective_leave_type.id == lt.id
-            else self.repo.get_or_create_balance(
-                employee_id, effective_leave_type.id, year, float(effective_leave_type.days_per_year),
-                month=self._balance_period(effective_leave_type, payload.from_date),
+        leaves = []
+        for seg_from, seg_to, seg_days, is_paid in segments:
+            seg_type = lt if is_paid else pwl_type
+            bal = (
+                balance_entry if seg_type.id == lt.id
+                else self.repo.get_or_create_balance(
+                    employee_id, seg_type.id, seg_from.year, float(seg_type.days_per_year),
+                    month=self._balance_period(seg_type, seg_from),
+                )
             )
-        )
-        effective_balance.used_days = float(effective_balance.used_days) + float(effective_total_days)
-        effective_balance.balance_days = max(0.0, float(effective_balance.total_days) - float(effective_balance.used_days))
+            bal.used_days = float(bal.used_days) + float(seg_days)
+            bal.balance_days = max(0.0, float(bal.total_days) - float(bal.used_days))
 
-        # 3. Create Leave record
-        leave = Leave(
-            employee_id=employee_id,
-            leave_type_id=effective_leave_type.id,
-            from_date=payload.from_date,
-            to_date=payload.to_date,
-            total_days=effective_total_days,
-            reason=payload.reason,
-            status=LeaveStatusEnum.PENDING,
-            applied_by=employee_id,
-            first_approver_id=employee.manager_id,
-            first_approval_status=LeaveApprovalStatusEnum.PENDING,
-            final_approval_status=LeaveApprovalStatusEnum.PENDING,
-        )
-        self.repo.create(leave)
-        self.db.flush()
+            # 3. Create Leave record
+            leave = Leave(
+                employee_id=employee_id,
+                leave_type_id=seg_type.id,
+                from_date=seg_from,
+                to_date=seg_to,
+                total_days=seg_days,
+                reason=payload.reason,
+                status=LeaveStatusEnum.PENDING,
+                applied_by=employee_id,
+                first_approver_id=employee.manager_id,
+                first_approval_status=LeaveApprovalStatusEnum.PENDING,
+                final_approval_status=LeaveApprovalStatusEnum.PENDING,
+            )
+            self.repo.create(leave)
+            self.db.flush()
+            leaves.append((leave, seg_type))
+
+            self.audit_repo.log(
+                user_id=employee.user.id if employee.user else None,
+                action="leave_applied",
+                entity_type="Leave",
+                entity_id=leave.id,
+                after_data={"from_date": str(seg_from), "to_date": str(seg_to), "days": seg_days, "sundays_excluded": sundays_in_range},
+            )
+
+        policy_note = None
+        if over_cap_days and not used_lwp_fallback:
+            policy_note = (
+                f"Only {MONTHLY_PAID_LEAVE_LIMIT:g} paid leave (CL or SL) is allowed per month: "
+                f"{paid_days:g} day(s) recorded as {lt.code}, {over_cap_days:g} day(s) as PWL (unpaid)."
+            )
+        elif used_lwp_fallback:
+            policy_note = f"Insufficient {lt.name} balance — recorded as PWL (unpaid)."
 
         # 4. Notify Manager if assigned
         if employee.manager and employee.manager.user:
-            lwp_note = " (auto-converted to Leave Without Pay — insufficient balance)" if used_lwp_fallback else ""
-            sunday_note = f" — {sundays_in_range} Sunday(s) in range excluded, not charged" if sundays_in_range else ""
-            noti = Notification(
+            summary = ", ".join(
+                f"{float(l.total_days):g} day(s) {t.name} ({l.from_date} to {l.to_date})" for l, t in leaves
+            )
+            self.db.add(Notification(
                 user_id=employee.manager.user.id,
                 employee_id=employee.manager.id,
                 title="New Leave Request",
-                body=f"{employee.full_name} applied for {effective_total_days} day(s) {effective_leave_type.name}{lwp_note} ({payload.from_date} to {payload.to_date}){sunday_note}.",
+                body=f"{employee.full_name} applied for {summary}.",
                 type="leave_applied",
-                meta={"leave_id": leave.id},
-            )
-            self.db.add(noti)
-
-        self.audit_repo.log(
-            user_id=employee.user.id if employee.user else None,
-            action="leave_applied",
-            entity_type="Leave",
-            entity_id=leave.id,
-            after_data={"from_date": str(payload.from_date), "to_date": str(payload.to_date), "days": effective_total_days, "sundays_excluded": sundays_in_range},
-        )
+                meta={"leave_id": leaves[0][0].id},
+            ))
 
         self.db.commit()
-        return self._build_leave_response(leave.id)
+        response = self._build_leave_response(leaves[0][0].id)
+        response.policy_note = policy_note
+        return response
+
+    def _holiday_dates(self, company_id: int, from_date: date, to_date: date) -> set:
+        rows = (
+            self.db.query(Holiday.date)
+            .filter(Holiday.company_id == company_id, Holiday.date >= from_date, Holiday.date <= to_date)
+            .all()
+        )
+        return {r[0] for r in rows}
+
+    def _capped_days_used(self, employee_id: int, company_id: int, year: int, month: int) -> float:
+        """CL + SL days already applied for (pending or approved) in one month."""
+        start = date(year, month, 1)
+        end = date(year, month, monthrange(year, month)[1])
+        leaves = (
+            self.db.query(Leave)
+            .join(LeaveType, Leave.leave_type_id == LeaveType.id)
+            .filter(
+                Leave.employee_id == employee_id,
+                LeaveType.code.in_(MONTHLY_CAPPED_CODES),
+                Leave.status.in_([LeaveStatusEnum.PENDING, LeaveStatusEnum.FIRST_APPROVED, LeaveStatusEnum.APPROVED]),
+                Leave.from_date <= end,
+                Leave.to_date >= start,
+            )
+            .all()
+        )
+        holidays = self._holiday_dates(company_id, start, end)
+        used = 0.0
+        for leave in leaves:
+            if leave.from_date == leave.to_date:
+                if leave.from_date not in holidays:
+                    used += min(1.0, float(leave.total_days))
+                continue
+            d = max(leave.from_date, start)
+            while d <= min(leave.to_date, end):
+                if d.weekday() != 6 and d not in holidays:
+                    used += 1.0
+                d += timedelta(days=1)
+        return used
+
+    def _split_by_monthly_cap(self, employee_id: int, company_id: int, payload: ApplyLeaveRequest, working_dates: list) -> list:
+        """Group the requested working days into consecutive paid / unpaid runs."""
+        weights = [1.0] * len(working_dates)
+        if len(working_dates) == 1:
+            weights[0] = min(1.0, payload.total_days)
+        elif abs((payload.to_date - payload.from_date).days + 1 - payload.total_days - 0.5) < 1e-9:
+            weights[-1] = 0.5
+
+        used = {}
+        segments = []
+        for d, weight in zip(working_dates, weights):
+            key = (d.year, d.month)
+            if key not in used:
+                used[key] = self._capped_days_used(employee_id, company_id, *key)
+            is_paid = used[key] + weight <= MONTHLY_PAID_LEAVE_LIMIT
+            if is_paid:
+                used[key] += weight
+            if segments and segments[-1][3] == is_paid:
+                seg_from, _, seg_days, _ = segments[-1]
+                segments[-1] = (seg_from, d, seg_days + weight, is_paid)
+            else:
+                segments.append((d, d, weight, is_paid))
+
+        # Keep the requested outer dates (they may begin/end on a Sunday or holiday).
+        if len(segments) == 1:
+            segments[0] = (payload.from_date, payload.to_date, segments[0][2], segments[0][3])
+        return segments
 
     # ------------------------------------------------------------------
     # Approval Chain: Manager (First) → HR/Admin (Final)
@@ -359,9 +464,10 @@ class LeaveService:
         # Sundays inside the range are skipped entirely (not charged, per
         # apply_leave()) — leave any existing row alone and don't create one,
         # so the day falls through to the normal Sunday reporting logic.
+        holidays = self._holiday_dates(leave.employee.company_id, leave.from_date, leave.to_date)
         curr = leave.from_date
         while curr <= leave.to_date:
-            if curr.weekday() == 6:
+            if curr.weekday() == 6 or curr in holidays:
                 curr += timedelta(days=1)
                 continue
             att = (

@@ -26,7 +26,7 @@ def apply_leave(
 ):
     svc = LeaveService(db)
     result = svc.apply_leave(employee_id=current_user.employee_id, payload=payload)
-    return APIResponse(data=result, message="Leave application submitted")
+    return APIResponse(data=result, message=result.policy_note or "Leave application submitted")
 
 
 @router.get("/my-balances", response_model=APIResponse[List[LeaveBalanceResponse]], summary="Get employee leave balances")

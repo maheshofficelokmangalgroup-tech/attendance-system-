@@ -454,6 +454,9 @@ const ReportsHub: React.FC = () => {
                       ))}
                       <th style={{ padding: "8px", textAlign: "center" }}>P</th>
                       <th style={{ padding: "8px", textAlign: "center" }}>A</th>
+                      <th style={{ padding: "8px", textAlign: "center" }} title="Holidays this month">HO</th>
+                      <th style={{ padding: "8px", textAlign: "center" }} title="Paid leave days (CL/SL: 1 per month, plus Comp Off)">Leave</th>
+                      <th style={{ padding: "8px", textAlign: "center" }} title="Leave without pay days">PWL</th>
                       <th style={{ padding: "8px", textAlign: "center" }} title="Days marked Late this month">Late</th>
                       <th style={{ padding: "8px", textAlign: "center" }} title="Deducted from Present for repeated late logins — every 3 late days costs half a day">Penalty</th>
                     </tr>
@@ -468,13 +471,15 @@ const ReportsHub: React.FC = () => {
                           const isP = code === "P";
                           const isA = code === "A";
                           const isL = code === "L";
+                          const isHO = code === "HO";
+                          const isPWL = code === "PWL";
                           return (
                             <td key={i + 1} style={{ padding: "4px", textAlign: "center" }}>
                               <span
                                 style={{
                                   fontSize: "10px", fontWeight: 700, padding: "2px 4px", borderRadius: "4px",
-                                  background: isP ? "rgba(5,150,105,0.12)" : isL ? "rgba(217,119,6,0.12)" : isA ? "rgba(225,29,72,0.12)" : "rgba(100,116,139,0.12)",
-                                  color: isP ? "#059669" : isL ? "#D97706" : isA ? "#E11D48" : "#64748B",
+                                  background: isHO ? "rgba(2,132,199,0.12)" : isPWL ? "rgba(190,24,93,0.12)" : isP ? "rgba(5,150,105,0.12)" : isL ? "rgba(217,119,6,0.12)" : isA ? "rgba(225,29,72,0.12)" : "rgba(100,116,139,0.12)",
+                                  color: isHO ? "#0284C7" : isPWL ? "#BE185D" : isP ? "#059669" : isL ? "#D97706" : isA ? "#E11D48" : "#64748B",
                                 }}
                               >
                                 {code}
@@ -484,6 +489,9 @@ const ReportsHub: React.FC = () => {
                         })}
                         <td style={{ padding: "8px", textAlign: "center", fontWeight: 700, color: "#059669" }}>{row.total_present}</td>
                         <td style={{ padding: "8px", textAlign: "center", fontWeight: 700, color: "#E11D48" }}>{row.total_absent}</td>
+                        <td style={{ padding: "8px", textAlign: "center", fontWeight: 700, color: "#0284C7" }}>{row.total_holiday}</td>
+                        <td style={{ padding: "8px", textAlign: "center", fontWeight: 700, color: "#7C3AED" }}>{row.total_leave}</td>
+                        <td style={{ padding: "8px", textAlign: "center", fontWeight: 700, color: "#BE185D" }}>{row.total_pwl}</td>
                         <td style={{ padding: "8px", textAlign: "center", color: "#D97706" }}>{row.late_count}</td>
                         <td style={{ padding: "8px", textAlign: "center", fontWeight: row.late_penalty_days > 0 ? 700 : 400, color: row.late_penalty_days > 0 ? "#92400E" : "var(--color-text-secondary)", background: row.late_penalty_days > 0 ? "rgba(217,119,6,0.12)" : "transparent" }}>
                           {row.late_penalty_days > 0 ? `-${row.late_penalty_days}` : "—"}

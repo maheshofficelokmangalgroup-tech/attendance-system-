@@ -12,8 +12,9 @@ import {
   approveFirstLevel, approveFinalLevel, rejectLeave,
   LeaveItem, TeamCalendarItem, LeaveBalanceItem,
 } from "@/api/leaves";
+import { fetchMusterRoll, type MusterRollData } from "@/api/reports";
 
-type Tab = "approvals" | "calendar" | "all_leaves" | "my_balances";
+type Tab = "approvals" | "calendar" | "all_leaves" | "monthly" | "my_balances";
 
 interface Department { id: number; name: string; }
 interface Company { id: number; name: string; }
@@ -98,6 +99,91 @@ const CalendarGrid: React.FC<{ monthDate: Date; items: TeamCalendarItem[] }> = (
             </div>
           );
         })}
+      </div>
+    </div>
+  );
+};
+
+// Muster-roll cell codes that are not leave; every other code is a leave type.
+const NON_LEAVE_CODES = new Set(["P", "L", "HD", "WFH", "OD", "HO", "WO", "Sunday", "A", "—"]);
+
+const MonthlyLeaveSummary: React.FC<{ companyId: number }> = ({ companyId }) => {
+  const [monthValue, setMonthValue] = useState(() => {
+    const now = new Date();
+    return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, "0")}`;
+  });
+  const [data, setData] = useState<MusterRollData | null>(null);
+  const [isLoading, setIsLoading] = useState(true);
+  const [error, setError] = useState("");
+
+  useEffect(() => {
+    if (!monthValue) return;
+    const [year, month] = monthValue.split("-").map(Number);
+    let stale = false;
+    setIsLoading(true);
+    setError("");
+    fetchMusterRoll(year, month, undefined, companyId)
+      .then((d) => { if (!stale) setData(d); })
+      .catch((e: any) => { if (!stale) { setData(null); setError(e?.response?.data?.detail ?? "Failed to load summary"); } })
+      .finally(() => { if (!stale) setIsLoading(false); });
+    return () => { stale = true; };
+  }, [monthValue, companyId]);
+
+  const rows = (data?.rows ?? [])
+    .map((row) => ({
+      ...row,
+      details: Object.entries(row.days)
+        .filter(([, code]) => !NON_LEAVE_CODES.has(code))
+        .sort(([a], [b]) => Number(a) - Number(b)),
+    }))
+    .sort((a, b) => (b.total_leave + b.total_pwl) - (a.total_leave + a.total_pwl));
+
+  const cell: React.CSSProperties = { padding: "10px 8px", textAlign: "left" };
+
+  return (
+    <div style={{ display: "flex", flexDirection: "column", gap: "16px" }}>
+      <div className="card" style={{ padding: "16px 20px", display: "flex", gap: "16px", alignItems: "center", flexWrap: "wrap" }}>
+        <input className="input" type="month" style={{ width: "180px" }} value={monthValue} onChange={(e) => setMonthValue(e.target.value)} />
+        <span style={{ fontSize: "13px", color: "var(--color-text-secondary)" }}>
+          Only 1 paid leave (CL or SL) per month — the rest count as PWL. Approved leaves only.
+        </span>
+      </div>
+
+      <div className="card" style={{ padding: "20px", overflowX: "auto" }}>
+        {isLoading ? (
+          <div className="skeleton" style={{ height: "240px", borderRadius: "12px" }} />
+        ) : error ? (
+          <p style={{ color: "#E11D48", fontSize: "13px" }}>{error}</p>
+        ) : rows.length === 0 ? (
+          <p style={{ textAlign: "center", color: "var(--color-text-secondary)", padding: "40px" }}>No employees found.</p>
+        ) : (
+          <table style={{ width: "100%", borderCollapse: "collapse", fontSize: "13px" }}>
+            <thead>
+              <tr style={{ borderBottom: "1px solid var(--color-border)" }}>
+                <th style={cell}>Emp Code</th>
+                <th style={cell}>Name</th>
+                <th style={cell}>Paid Leave</th>
+                <th style={cell}>PWL</th>
+                <th style={cell}>Total</th>
+                <th style={cell}>Dates</th>
+              </tr>
+            </thead>
+            <tbody>
+              {rows.map((row) => (
+                <tr key={row.employee_id} style={{ borderBottom: "1px solid var(--color-border)" }}>
+                  <td style={{ ...cell, fontWeight: 600 }}>{row.employee_code}</td>
+                  <td style={cell}>{row.full_name}</td>
+                  <td style={{ ...cell, fontWeight: 700, color: "#7C3AED" }}>{row.total_leave}</td>
+                  <td style={{ ...cell, fontWeight: 700, color: "#BE185D" }}>{row.total_pwl}</td>
+                  <td style={{ ...cell, fontWeight: 700 }}>{row.total_leave + row.total_pwl}</td>
+                  <td style={{ ...cell, color: "var(--color-text-secondary)" }}>
+                    {row.details.length ? row.details.map(([day, code]) => `${day}: ${code}`).join(", ") : "—"}
+                  </td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        )}
       </div>
     </div>
   );
@@ -305,7 +391,7 @@ const LeaveManagement: React.FC = () => {
         </div>
       </div>
 
-      {/* Company Filter — applies to All Leave Requests and Team Calendar (Pending Approvals spans every company already) */}
+      {/* Company Filter — applies to All Leave Requests, Monthly Summary and Team Calendar (Pending Approvals spans every company already) */}
       <div className="card" style={{ padding: "16px 20px", display: "flex", alignItems: "center", gap: "12px" }}>
         <Filter size={16} color="var(--color-text-secondary)" />
         <span style={{ fontSize: "13px", fontWeight: 600, color: "var(--color-text-secondary)" }}>COMPANY:</span>
@@ -325,6 +411,7 @@ const LeaveManagement: React.FC = () => {
           { id: "approvals", label: `Pending Approvals (${approvalQueue.length})`, icon: Clock },
           { id: "calendar", label: "Team Calendar", icon: CalendarIcon },
           { id: "all_leaves", label: "All Leave Requests", icon: CalendarCheck },
+          { id: "monthly", label: "Monthly Summary", icon: CalendarCheck },
           { id: "my_balances", label: "My Balances", icon: UserCheck },
         ].map((tab) => {
           const Icon = tab.icon;
@@ -514,6 +601,8 @@ const LeaveManagement: React.FC = () => {
           </div>
         </div>
       )}
+
+      {activeTab === "monthly" && <MonthlyLeaveSummary companyId={companyId} />}
 
       {/* ------------------------------------------------------------------ */}
       {/* TAB 4: MY LEAVE BALANCES */}

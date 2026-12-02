@@ -50,6 +50,8 @@ export interface MusterRollRow {
   total_present: number;
   total_absent: number;
   total_leave: number;
+  total_pwl: number;
+  total_holiday: number;
   late_count: number;
   late_penalty_days: number;
 }

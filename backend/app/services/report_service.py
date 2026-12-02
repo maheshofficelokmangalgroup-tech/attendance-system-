@@ -21,6 +21,7 @@ from app.schemas.reports import (
     DashboardAnalyticsResponse, DailyTrendItem, DepartmentDistributionItem,
     ActivityFeedItem, MusterRollReportResponse, MusterRollRow, GenericReportResponse,
 )
+from app.utils.leave_policy import LEAVE_STATUSES, classify_leave_days
 from app.utils.timezone import now_ist, today_ist
 
 
@@ -193,12 +194,7 @@ class ReportService:
         # Marking every such day "A" (the old behavior) makes a brand-new
         # month, or any month with weekends, look like mass absenteeism —
         # exactly what a payroll muster roll must not do.
-        holiday_days = {
-            h.date.day
-            for h in self.db.query(Holiday)
-            .filter(Holiday.company_id == company_id, Holiday.date >= from_d, Holiday.date <= to_d)
-            .all()
-        }
+        holiday_dates = self._holiday_dates(company_id, from_d, to_d)
         status_code_map = {
             "present": "P",
             "late": "L",
@@ -221,27 +217,49 @@ class ReportService:
                 )
                 .all()
             )
-            att_map = {a.date.day: a.status.value for a in atts}
+            att_map = {a.date: a.status for a in atts}
+            leave_map = classify_leave_days(atts, holiday_dates)
 
             day_status_map = {}
             tot_p = 0.0
             tot_a = 0.0
             tot_l = 0.0
+            tot_pwl = 0.0
+            tot_ho = 0.0
             late_count = 0
 
             for day_num in range(1, total_days + 1):
                 current_date = date(year, month, day_num)
+                is_holiday = current_date in holiday_dates
+                st = att_map.get(current_date)
+
                 if current_date < emp.date_of_joining:
-                    code = "—"  # not yet an employee — excluded from totals
-                elif day_num in att_map:
-                    code = status_code_map.get(att_map[day_num], "A")
-                elif day_num in holiday_days:
+                    day_status_map[day_num] = "—"  # not yet an employee — excluded from totals
+                    continue
+
+                if current_date in leave_map:
+                    code, days, is_paid = leave_map[current_date]
+                    day_status_map[day_num] = code
+                    if is_paid:
+                        tot_l += days
+                    else:
+                        tot_pwl += days
+                    continue
+
+                # A leave row left over here falls on a Sunday or holiday. A
+                # holiday also outranks "absent"/"late" rows recorded before
+                # the holiday was added to the calendar.
+                if st is not None and st not in LEAVE_STATUSES and not (
+                    is_holiday and st in (AttendanceStatusEnum.ABSENT, AttendanceStatusEnum.LATE)
+                ):
+                    code = status_code_map.get(st.value, "A")
+                elif is_holiday:
                     code = "HO"
                 elif current_date.weekday() == 6:  # Sunday, no check-in — the only
                     code = "Sunday"                 # non-working day this company has
                 else:                                # Saturday behaves like any other
                     code = "A"                       # working day — office is open, so
-                                                       # no check-in means genuinely absent
+                                                     # no check-in means genuinely absent
                 day_status_map[day_num] = code
 
                 if code in ("P", "L", "WFH", "OD"):
@@ -249,10 +267,10 @@ class ReportService:
                 elif code == "HD":
                     tot_p += 0.5
                     tot_a += 0.5
-                elif code in ("OL", "LWP"):
-                    tot_l += 1.0
                 elif code == "A":
                     tot_a += 1.0
+                elif code == "HO":
+                    tot_ho += 1.0
 
                 if code == "L":
                     late_count += 1
@@ -277,6 +295,8 @@ class ReportService:
                     total_present=tot_p,
                     total_absent=tot_a,
                     total_leave=tot_l,
+                    total_pwl=tot_pwl,
+                    total_holiday=tot_ho,
                     late_count=late_count,
                     late_penalty_days=late_penalty_days,
                 )
@@ -288,6 +308,14 @@ class ReportService:
             total_days=total_days,
             rows=rows,
         )
+
+    def _holiday_dates(self, company_id: int, from_d: date, to_d: date) -> set:
+        rows = (
+            self.db.query(Holiday.date)
+            .filter(Holiday.company_id == company_id, Holiday.date >= from_d, Holiday.date <= to_d)
+            .all()
+        )
+        return {r[0] for r in rows}
 
     # ------------------------------------------------------------------
     # 10 Reports Generator
@@ -557,9 +585,9 @@ class ReportService:
                 month=month if month is not None else today.month,
                 department_id=department_id,
             )
-            writer.writerow(["Emp Code", "Name"] + [str(d) for d in range(1, data.total_days + 1)] + ["Present", "Absent", "Leave", "Late Count", "Late Penalty"])
+            writer.writerow(["Emp Code", "Name"] + [str(d) for d in range(1, data.total_days + 1)] + ["Present", "Absent", "Holiday", "Paid Leave", "PWL", "Late Count", "Late Penalty"])
             for row in data.rows:
-                writer.writerow([row.employee_code, row.full_name] + [row.days.get(d, "—") for d in range(1, data.total_days + 1)] + [row.total_present, row.total_absent, row.total_leave, row.late_count, row.late_penalty_days])
+                writer.writerow([row.employee_code, row.full_name] + [row.days.get(d, "—") for d in range(1, data.total_days + 1)] + [row.total_present, row.total_absent, row.total_holiday, row.total_leave, row.total_pwl, row.late_count, row.late_penalty_days])
             return output.getvalue()
 
         rep = self.generate_report(report_type, company_id, from_date, to_date, department_id)
@@ -601,7 +629,7 @@ class ReportService:
                 department_id=department_id,
             )
             ws.title = f"Muster Roll {data.month}-{data.year}"
-            headers = ["Emp Code", "Name"] + [str(d) for d in range(1, data.total_days + 1)] + ["Present", "Absent", "Leave", "Late Count", "Late Penalty"]
+            headers = ["Emp Code", "Name"] + [str(d) for d in range(1, data.total_days + 1)] + ["Present", "Absent", "Holiday", "Paid Leave", "PWL", "Late Count", "Late Penalty"]
             penalty_fill = PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid")
             penalty_font = Font(color="92400E", bold=True)
             for col, h in enumerate(headers, start=1):
@@ -615,7 +643,7 @@ class ReportService:
                 values = (
                     [row.employee_code, row.full_name]
                     + [row.days.get(d, "—") for d in range(1, data.total_days + 1)]
-                    + [row.total_present, row.total_absent, row.total_leave, row.late_count, row.late_penalty_days]
+                    + [row.total_present, row.total_absent, row.total_holiday, row.total_leave, row.total_pwl, row.late_count, row.late_penalty_days]
                 )
                 for col, v in enumerate(values, start=1):
                     cell = ws.cell(row=r_idx, column=col, value=v)
@@ -672,17 +700,22 @@ class ReportService:
         if not employee:
             raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Employee not found")
 
+        # Read from the 1st of the month so the month's one paid CL/SL day is
+        # identified correctly even when the report starts mid-month.
+        month_start = from_date.replace(day=1)
         atts = (
             self.db.query(Attendance)
             .filter(
                 Attendance.employee_id == employee_id,
-                Attendance.date >= from_date,
+                Attendance.date >= month_start,
                 Attendance.date <= to_date,
             )
             .order_by(Attendance.date)
             .all()
         )
         att_by_date = {a.date: a for a in atts}
+        holiday_dates = self._holiday_dates(employee.company_id, month_start, to_date)
+        leave_map = classify_leave_days(atts, holiday_dates)
 
         wb = Workbook()
         ws = wb.active
@@ -721,19 +754,30 @@ class ReportService:
             cell.border = thin_border
 
         # --- Data rows ---
-        totals = {"present": 0.0, "absent": 0.0, "late": 0, "leave": 0, "hours": 0.0}
+        totals = {"present": 0.0, "absent": 0.0, "late": 0, "leave": 0.0, "pwl": 0.0, "holiday": 0, "hours": 0.0}
         row_idx = header_row + 1
         curr = from_date
         while curr <= to_date:
             att = att_by_date.get(curr)
-            st = att.status.value if att else "absent"
-            if st in ("present", "late", "wfh", "on_duty"):
+            st = att.status.value if att else None
+            leave_label = None
+            if curr < employee.date_of_joining:
+                st = "—"
+            elif curr in leave_map:
+                code, days, is_paid = leave_map[curr]
+                totals["leave" if is_paid else "pwl"] += days
+                leave_label = f"LEAVE ({code})" if is_paid else code
+                st = "leave"
+            elif st is None or st in ("on_leave", "lwp") or (curr in holiday_dates and st in ("absent", "late")):
+                st = "holiday" if curr in holiday_dates else "sunday" if curr.weekday() == 6 else "absent"
+
+            if st == "holiday":
+                totals["holiday"] += 1
+            elif st in ("present", "late", "wfh", "on_duty"):
                 totals["present"] += 1
             elif st == "half_day":
                 totals["present"] += 0.5
                 totals["absent"] += 0.5
-            elif st in ("on_leave", "lwp"):
-                totals["leave"] += 1
             elif st == "absent":
                 totals["absent"] += 1
             if st == "late":
@@ -747,7 +791,7 @@ class ReportService:
                 str(att.check_in_time)[:5] if att and att.check_in_time else "—",
                 str(att.check_out_time)[:5] if att and att.check_out_time else "—",
                 float(att.working_hours) if att and att.working_hours is not None else "—",
-                st.replace("_", " ").upper(),
+                leave_label or st.replace("_", " ").upper(),
                 (att.checkout_task_summary if att and att.checkout_task_summary else "—"),
             ]
             for col, v in enumerate(values, start=1):
@@ -766,7 +810,9 @@ class ReportService:
             ("Present Days", totals["present"]),
             ("Absent Days", totals["absent"]),
             ("Late Days", totals["late"]),
-            ("Leave Days", totals["leave"]),
+            ("Holidays", totals["holiday"]),
+            ("Paid Leave Days", totals["leave"]),
+            ("PWL Days", totals["pwl"]),
             ("Total Working Hours", round(totals["hours"], 2)),
         ]
         for i, (label, value) in enumerate(summary_items):
