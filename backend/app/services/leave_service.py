@@ -26,7 +26,7 @@ from app.schemas.leave import (
     LeaveBalanceAdjustRequest,
 )
 from app.schemas.common import PaginatedResponse
-from app.utils.leave_policy import MONTHLY_CAPPED_CODES, MONTHLY_PAID_LEAVE_LIMIT, PWL_CODE
+from app.utils.leave_policy import MONTHLY_CAPPED_CODES, MONTHLY_PAID_LEAVE_LIMIT, UNPAID_CODES
 from app.utils.timezone import today_ist
 
 
@@ -232,13 +232,13 @@ class LeaveService:
             used_lwp_fallback = True
             segments = [(payload.from_date, payload.to_date, sum(seg[2] for seg in segments), False)]
 
-        # Fall back to PWL: days over the monthly cap, or beyond the balance,
+        # Fall back to LWP: days over the monthly cap, or beyond the balance,
         # are recorded against the unpaid leave type.
         pwl_type = None
         if any(not seg[3] for seg in segments):
             pwl_type = (
                 self.db.query(LeaveType)
-                .filter(LeaveType.company_id == employee.company_id, LeaveType.code == PWL_CODE)
+                .filter(LeaveType.company_id == employee.company_id, LeaveType.code.in_(UNPAID_CODES))
                 .first()
             )
             if not pwl_type:
@@ -296,10 +296,10 @@ class LeaveService:
         if over_cap_days and not used_lwp_fallback:
             policy_note = (
                 f"Only {MONTHLY_PAID_LEAVE_LIMIT:g} paid leave (CL or SL) is allowed per month: "
-                f"{paid_days:g} day(s) recorded as {lt.code}, {over_cap_days:g} day(s) as PWL (unpaid)."
+                f"{paid_days:g} day(s) recorded as {lt.code}, {over_cap_days:g} day(s) as LWP (unpaid)."
             )
         elif used_lwp_fallback:
-            policy_note = f"Insufficient {lt.name} balance — recorded as PWL (unpaid)."
+            policy_note = f"Insufficient {lt.name} balance — recorded as LWP (unpaid)."
 
         # 4. Notify Manager if assigned
         if employee.manager and employee.manager.user:

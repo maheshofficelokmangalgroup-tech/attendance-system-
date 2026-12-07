@@ -436,7 +436,10 @@ const ReportsHub: React.FC = () => {
             /* Special Muster Roll Matrix View */
             <div className="card" style={{ padding: "20px", overflowX: "auto" }}>
               <p style={{ fontSize: "13px", fontWeight: 700, color: "var(--color-text-secondary)", marginBottom: "12px" }}>
-                MUSTERN ROLL GRID — {month}/{year}
+                MUSTER ROLL GRID — {month}/{year}
+              </p>
+              <p style={{ fontSize: "12px", color: "var(--color-text-secondary)", marginTop: "-6px", marginBottom: "12px" }}>
+                OL = paid leave (only 1 CL/SL per month) · A = absent, including LWP / extra leave · Paid Days = P + Sun + HO + OL
               </p>
 
               {isLoading ? (
@@ -452,13 +455,14 @@ const ReportsHub: React.FC = () => {
                       {Array.from({ length: musterData.total_days }).map((_, i) => (
                         <th key={i + 1} style={{ padding: "4px", textAlign: "center", minWidth: "26px" }}>{i + 1}</th>
                       ))}
-                      <th style={{ padding: "8px", textAlign: "center" }}>P</th>
-                      <th style={{ padding: "8px", textAlign: "center" }}>A</th>
-                      <th style={{ padding: "8px", textAlign: "center" }} title="Holidays this month">HO</th>
-                      <th style={{ padding: "8px", textAlign: "center" }} title="Paid leave days (CL/SL: 1 per month, plus Comp Off)">Leave</th>
-                      <th style={{ padding: "8px", textAlign: "center" }} title="Leave without pay days">PWL</th>
                       <th style={{ padding: "8px", textAlign: "center" }} title="Days marked Late this month">Late</th>
                       <th style={{ padding: "8px", textAlign: "center" }} title="Deducted from Present for repeated late logins — every 3 late days costs half a day">Penalty</th>
+                      <th style={{ padding: "8px", textAlign: "center" }} title="Present days (after late penalty)">P</th>
+                      <th style={{ padding: "8px", textAlign: "center" }}>Sun</th>
+                      <th style={{ padding: "8px", textAlign: "center" }}>HO</th>
+                      <th style={{ padding: "8px", textAlign: "center" }} title="Paid leave: 1 CL/SL per month, plus Comp Off">OL</th>
+                      <th style={{ padding: "8px", textAlign: "center" }} title="Absent, including LWP / extra leave">A</th>
+                      <th style={{ padding: "8px", textAlign: "center" }} title="P + Sunday + HO + OL">Paid Days</th>
                     </tr>
                   </thead>
                   <tbody>
@@ -472,14 +476,14 @@ const ReportsHub: React.FC = () => {
                           const isA = code === "A";
                           const isL = code === "L";
                           const isHO = code === "HO";
-                          const isPWL = code === "PWL";
+                          const isOL = code === "OL" || code === "COL";
                           return (
                             <td key={i + 1} style={{ padding: "4px", textAlign: "center" }}>
                               <span
                                 style={{
                                   fontSize: "10px", fontWeight: 700, padding: "2px 4px", borderRadius: "4px",
-                                  background: isHO ? "rgba(2,132,199,0.12)" : isPWL ? "rgba(190,24,93,0.12)" : isP ? "rgba(5,150,105,0.12)" : isL ? "rgba(217,119,6,0.12)" : isA ? "rgba(225,29,72,0.12)" : "rgba(100,116,139,0.12)",
-                                  color: isHO ? "#0284C7" : isPWL ? "#BE185D" : isP ? "#059669" : isL ? "#D97706" : isA ? "#E11D48" : "#64748B",
+                                  background: isHO ? "rgba(2,132,199,0.12)" : isOL ? "rgba(124,58,237,0.12)" : isP ? "rgba(5,150,105,0.12)" : isL ? "rgba(217,119,6,0.12)" : isA ? "rgba(225,29,72,0.12)" : "rgba(100,116,139,0.12)",
+                                  color: isHO ? "#0284C7" : isOL ? "#7C3AED" : isP ? "#059669" : isL ? "#D97706" : isA ? "#E11D48" : "#64748B",
                                 }}
                               >
                                 {code}
@@ -487,15 +491,16 @@ const ReportsHub: React.FC = () => {
                             </td>
                           );
                         })}
-                        <td style={{ padding: "8px", textAlign: "center", fontWeight: 700, color: "#059669" }}>{row.total_present}</td>
-                        <td style={{ padding: "8px", textAlign: "center", fontWeight: 700, color: "#E11D48" }}>{row.total_absent}</td>
-                        <td style={{ padding: "8px", textAlign: "center", fontWeight: 700, color: "#0284C7" }}>{row.total_holiday}</td>
-                        <td style={{ padding: "8px", textAlign: "center", fontWeight: 700, color: "#7C3AED" }}>{row.total_leave}</td>
-                        <td style={{ padding: "8px", textAlign: "center", fontWeight: 700, color: "#BE185D" }}>{row.total_pwl}</td>
                         <td style={{ padding: "8px", textAlign: "center", color: "#D97706" }}>{row.late_count}</td>
                         <td style={{ padding: "8px", textAlign: "center", fontWeight: row.late_penalty_days > 0 ? 700 : 400, color: row.late_penalty_days > 0 ? "#92400E" : "var(--color-text-secondary)", background: row.late_penalty_days > 0 ? "rgba(217,119,6,0.12)" : "transparent" }}>
                           {row.late_penalty_days > 0 ? `-${row.late_penalty_days}` : "—"}
                         </td>
+                        <td style={{ padding: "8px", textAlign: "center", fontWeight: 700, color: "#059669" }}>{row.total_present}</td>
+                        <td style={{ padding: "8px", textAlign: "center", fontWeight: 700, color: "#64748B" }}>{row.total_sunday}</td>
+                        <td style={{ padding: "8px", textAlign: "center", fontWeight: 700, color: "#0284C7" }}>{row.total_holiday}</td>
+                        <td style={{ padding: "8px", textAlign: "center", fontWeight: 700, color: "#7C3AED" }}>{row.total_leave}</td>
+                        <td style={{ padding: "8px", textAlign: "center", fontWeight: 700, color: "#E11D48" }}>{row.total_absent}</td>
+                        <td style={{ padding: "8px", textAlign: "center", fontWeight: 800, color: "var(--color-text-primary)", background: "rgba(5,150,105,0.08)" }}>{row.total_paid_days}</td>
                       </tr>
                     ))}
                   </tbody>

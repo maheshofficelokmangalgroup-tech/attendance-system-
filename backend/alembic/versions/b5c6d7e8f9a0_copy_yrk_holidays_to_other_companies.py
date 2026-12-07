@@ -27,7 +27,7 @@ def upgrade() -> None:
         FROM leave_types c
         WHERE c.code IN ('CL', 'SL')
           AND NOT EXISTS (
-              SELECT 1 FROM leave_types p WHERE p.company_id = c.company_id AND p.code = 'PWL'
+              SELECT 1 FROM leave_types p WHERE p.company_id = c.company_id AND p.code IN ('PWL', 'LWP')
           )
     """)).fetchall()
     for row in missing:

@@ -4,7 +4,7 @@ Seed script — run once on a fresh DB to populate:
   - Sample Company + Department + Designation + Shift
   - Admin user account
   - Default AttendanceRules
-  - Default Leave Types (PL, SL, CL, CompOff, PWL)
+  - Default Leave Types (PL, SL, CL, CompOff, LWP)
 
 Usage:
     cd backend/
@@ -193,7 +193,7 @@ def seed():
             ("Sick Leave", "SL", 6, AccrualTypeEnum.UPFRONT, False, 0, 3, True),
             ("Casual Leave", "CL", 6, AccrualTypeEnum.UPFRONT, False, 0, 3, True),
             ("Compensatory Off", "COMP", 0, AccrualTypeEnum.UPFRONT, False, 0, None, False),
-            ("Leave Without Pay", "PWL", 0, AccrualTypeEnum.UPFRONT, False, 0, None, False),
+            ("Leave Without Pay", "LWP", 0, AccrualTypeEnum.UPFRONT, False, 0, None, False),
         ]
         leave_types = {}
         for name, code, days, accrual, carry, max_carry, max_consecutive, is_paid in leave_type_defs:

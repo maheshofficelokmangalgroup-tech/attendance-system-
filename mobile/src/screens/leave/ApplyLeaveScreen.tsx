@@ -29,8 +29,10 @@ interface Balance {
 
 // Only these are offered when applying — Casual/Sick leave (paid, capped per
 // request), COL/Comp Off (paid, earned by working Sundays, usable only within
-// the month it's earned), and PWL/unpaid leave (always available, no balance cap).
-const APPLICABLE_CODES = ["CL", "SL", "COL", "PWL"];
+// the month it's earned), and LWP/unpaid leave (always available, no balance cap).
+// "PWL" is the old code for LWP, kept so older data still shows.
+const UNPAID_CODES = ["LWP", "PWL"];
+const APPLICABLE_CODES = ["CL", "SL", "COL", ...UNPAID_CODES];
 
 export const ApplyLeaveScreen = ({ navigation }: any) => {
   const [balances, setBalances] = useState<Balance[]>([]);
@@ -60,11 +62,11 @@ export const ApplyLeaveScreen = ({ navigation }: any) => {
 
   const selectedBalance = balances.find((b) => b.leave_type_id === selectedTypeId);
 
-  // Both paid types (CL + SL) exhausted -> only PWL is meaningfully usable.
+  // Both paid types (CL + SL) exhausted -> only LWP is meaningfully usable.
   const paidBalances = balances.filter((b) => b.is_paid !== false);
   const paidExhausted = paidBalances.length > 0 && paidBalances.every((b) => b.balance_days <= 0);
   const combinedPaidTotal = paidBalances.reduce((sum, b) => sum + (b.total_days ?? 0), 0);
-  const pwlBalance = balances.find((b) => b.leave_type_code === "PWL");
+  const pwlBalance = balances.find((b) => UNPAID_CODES.includes(b.leave_type_code ?? ""));
 
   useEffect(() => {
     if (paidExhausted && pwlBalance && selectedBalance?.is_paid !== false) {
@@ -156,7 +158,7 @@ export const ApplyLeaveScreen = ({ navigation }: any) => {
           <View style={styles.quotaBanner}>
             <Feather name="info" size={14} color={colors.primary} />
             <Text style={styles.quotaBannerText}>
-              Your {combinedPaidTotal} day(s) of paid leave is completed — you can take PWL (unpaid).
+              Your {combinedPaidTotal} day(s) of paid leave is completed — you can take LWP (unpaid).
             </Text>
           </View>
         )}
@@ -166,7 +168,7 @@ export const ApplyLeaveScreen = ({ navigation }: any) => {
         <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.balanceRow}>
           {balances.map((b) => {
             const isSelected = b.leave_type_id === selectedTypeId;
-            // Paid types (CL/SL) become unselectable once exhausted — PWL is
+            // Paid types (CL/SL) become unselectable once exhausted — LWP is
             // never disabled this way since it has no fixed balance to run out.
             const isExhausted = b.is_paid !== false && b.balance_days <= 0;
             return (
@@ -205,13 +207,13 @@ export const ApplyLeaveScreen = ({ navigation }: any) => {
               <Text style={styles.selectedTypeName}>{selectedBalance.leave_type_name}</Text>
               <Text style={styles.selectedTypeDetail}>
                 {selectedBalance.is_paid === false
-                  ? `Unpaid — salary is cut for these days. You've taken ${selectedBalance.used_days} day(s) via PWL this year.`
+                  ? `Unpaid — salary is cut for these days. You've taken ${selectedBalance.used_days} day(s) of LWP this year.`
                   : `Available: ${selectedBalance.balance_days} days remaining`}
                 {selectedBalance.max_consecutive_days
                   ? ` · max ${selectedBalance.max_consecutive_days} consecutive day(s) per request`
                   : ""}
                 {["CL", "SL"].includes(selectedBalance.leave_type_code ?? "")
-                  ? " · only 1 paid CL/SL per month, extra days become PWL (unpaid)"
+                  ? " · only 1 paid CL/SL per month, extra days become LWP (unpaid)"
                   : ""}
               </Text>
             </View>

@@ -101,7 +101,7 @@ class LeaveBalance(Base):
         Integer, ForeignKey("leave_types.id", ondelete="CASCADE"), nullable=False, index=True
     )
     year: Mapped[int] = mapped_column(Integer, nullable=False)
-    # 0 = year-scoped balance (CL/SL/PL/PWL, unchanged); 1-12 = scoped to that
+    # 0 = year-scoped balance (CL/SL/PL/LWP, unchanged); 1-12 = scoped to that
     # single calendar month only — used for COL (Comp Off Leave), which is
     # earned and must be used within the same month it's earned, or forfeited.
     month: Mapped[int] = mapped_column(Integer, nullable=False, default=0)

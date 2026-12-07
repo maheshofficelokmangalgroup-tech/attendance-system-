@@ -217,33 +217,47 @@ class ReportService:
                 )
                 .all()
             )
-            att_map = {a.date: a.status for a in atts}
+            att_map = {a.date: a for a in atts}
             leave_map = classify_leave_days(atts, holiday_dates)
 
             day_status_map = {}
+            leave_details = {}
             tot_p = 0.0
             tot_a = 0.0
-            tot_l = 0.0
-            tot_pwl = 0.0
+            tot_l = 0.0    # OL
+            tot_lwp = 0.0  # unpaid leave, counted inside tot_a
             tot_ho = 0.0
+            tot_sun = 0.0
             late_count = 0
 
             for day_num in range(1, total_days + 1):
                 current_date = date(year, month, day_num)
                 is_holiday = current_date in holiday_dates
-                st = att_map.get(current_date)
+                att = att_map.get(current_date)
+                st = att.status if att else None
 
                 if current_date < emp.date_of_joining:
                     day_status_map[day_num] = "—"  # not yet an employee — excluded from totals
                     continue
 
+                # The month's one paid CL/SL shows as OL; any other CL/SL/LWP
+                # day that month is unpaid and shows as A.
                 if current_date in leave_map:
-                    code, days, is_paid = leave_map[current_date]
-                    day_status_map[day_num] = code
+                    leave_code, days, is_paid = leave_map[current_date]
+                    leave_details[day_num] = leave_code
                     if is_paid:
+                        day_status_map[day_num] = "COL" if leave_code == "COL" else "OL"
                         tot_l += days
                     else:
-                        tot_pwl += days
+                        day_status_map[day_num] = "A"
+                        tot_a += days
+                        tot_lwp += days
+                    rest = 1.0 - days  # other half of a half-day leave
+                    if rest > 0:
+                        if att is not None and att.check_in_time:
+                            tot_p += rest
+                        else:
+                            tot_a += rest
                     continue
 
                 # A leave row left over here falls on a Sunday or holiday. A
@@ -271,6 +285,8 @@ class ReportService:
                     tot_a += 1.0
                 elif code == "HO":
                     tot_ho += 1.0
+                elif code in ("Sunday", "WO"):
+                    tot_sun += 1.0
 
                 if code == "L":
                     late_count += 1
@@ -282,8 +298,9 @@ class ReportService:
             # were late; this only adjusts the month's Present/Absent totals.
             late_penalty_days = (late_count // 3) * 0.5
             if late_penalty_days > 0:
-                tot_p = max(0.0, tot_p - late_penalty_days)
-                tot_a += late_penalty_days
+                moved = min(tot_p, late_penalty_days)
+                tot_p -= moved
+                tot_a += moved
 
             rows.append(
                 MusterRollRow(
@@ -295,8 +312,11 @@ class ReportService:
                     total_present=tot_p,
                     total_absent=tot_a,
                     total_leave=tot_l,
-                    total_pwl=tot_pwl,
+                    total_lwp=tot_lwp,
                     total_holiday=tot_ho,
+                    total_sunday=tot_sun,
+                    total_paid_days=tot_p + tot_sun + tot_ho + tot_l,
+                    leave_details=leave_details,
                     late_count=late_count,
                     late_penalty_days=late_penalty_days,
                 )
@@ -585,9 +605,9 @@ class ReportService:
                 month=month if month is not None else today.month,
                 department_id=department_id,
             )
-            writer.writerow(["Emp Code", "Name"] + [str(d) for d in range(1, data.total_days + 1)] + ["Present", "Absent", "Holiday", "Paid Leave", "PWL", "Late Count", "Late Penalty"])
+            writer.writerow(["Emp Code", "Name"] + [str(d) for d in range(1, data.total_days + 1)] + ["Late Count", "Late Penalty", "Present", "Sundays", "Holidays", "OL", "Absent", "Total Paid Days"])
             for row in data.rows:
-                writer.writerow([row.employee_code, row.full_name] + [row.days.get(d, "—") for d in range(1, data.total_days + 1)] + [row.total_present, row.total_absent, row.total_holiday, row.total_leave, row.total_pwl, row.late_count, row.late_penalty_days])
+                writer.writerow([row.employee_code, row.full_name] + [row.days.get(d, "—") for d in range(1, data.total_days + 1)] + [row.late_count, row.late_penalty_days, row.total_present, row.total_sunday, row.total_holiday, row.total_leave, row.total_absent, row.total_paid_days])
             return output.getvalue()
 
         rep = self.generate_report(report_type, company_id, from_date, to_date, department_id)
@@ -629,7 +649,7 @@ class ReportService:
                 department_id=department_id,
             )
             ws.title = f"Muster Roll {data.month}-{data.year}"
-            headers = ["Emp Code", "Name"] + [str(d) for d in range(1, data.total_days + 1)] + ["Present", "Absent", "Holiday", "Paid Leave", "PWL", "Late Count", "Late Penalty"]
+            headers = ["Emp Code", "Name"] + [str(d) for d in range(1, data.total_days + 1)] + ["Late Count", "Late Penalty", "Present", "Sundays", "Holidays", "OL", "Absent", "Total Paid Days"]
             penalty_fill = PatternFill(start_color="FEF3C7", end_color="FEF3C7", fill_type="solid")
             penalty_font = Font(color="92400E", bold=True)
             for col, h in enumerate(headers, start=1):
@@ -638,12 +658,13 @@ class ReportService:
                 cell.fill = primary_fill
                 cell.alignment = center
                 cell.border = thin_border
-            penalty_col = len(headers)  # "Late Penalty" is always the last column
+            penalty_col = headers.index("Late Penalty") + 1
+            paid_col = len(headers)  # "Total Paid Days" is always the last column
             for r_idx, row in enumerate(data.rows, start=2):
                 values = (
                     [row.employee_code, row.full_name]
                     + [row.days.get(d, "—") for d in range(1, data.total_days + 1)]
-                    + [row.total_present, row.total_absent, row.total_holiday, row.total_leave, row.total_pwl, row.late_count, row.late_penalty_days]
+                    + [row.late_count, row.late_penalty_days, row.total_present, row.total_sunday, row.total_holiday, row.total_leave, row.total_absent, row.total_paid_days]
                 )
                 for col, v in enumerate(values, start=1):
                     cell = ws.cell(row=r_idx, column=col, value=v)
@@ -653,12 +674,15 @@ class ReportService:
                     if col == penalty_col and row.late_penalty_days > 0:
                         cell.fill = penalty_fill
                         cell.font = penalty_font
+                    if col == paid_col:
+                        cell.font = Font(bold=True)
             ws.column_dimensions["A"].width = 12
             ws.column_dimensions["B"].width = 22
             for i in range(3, 3 + data.total_days):
                 ws.column_dimensions[get_column_letter(i)].width = 5
-            ws.column_dimensions[get_column_letter(penalty_col - 1)].width = 11
-            ws.column_dimensions[get_column_letter(penalty_col)].width = 12
+            for col in range(penalty_col - 1, paid_col + 1):
+                ws.column_dimensions[get_column_letter(col)].width = 11
+            ws.column_dimensions[get_column_letter(paid_col)].width = 15
             ws.freeze_panes = "C2"
         else:
             rep = self.generate_report(report_type, company_id, from_date, to_date, department_id)
@@ -754,7 +778,7 @@ class ReportService:
             cell.border = thin_border
 
         # --- Data rows ---
-        totals = {"present": 0.0, "absent": 0.0, "late": 0, "leave": 0.0, "pwl": 0.0, "holiday": 0, "hours": 0.0}
+        totals = {"present": 0.0, "absent": 0.0, "late": 0, "ol": 0.0, "lwp": 0.0, "holiday": 0, "sunday": 0, "hours": 0.0}
         row_idx = header_row + 1
         curr = from_date
         while curr <= to_date:
@@ -765,14 +789,24 @@ class ReportService:
                 st = "—"
             elif curr in leave_map:
                 code, days, is_paid = leave_map[curr]
-                totals["leave" if is_paid else "pwl"] += days
-                leave_label = f"LEAVE ({code})" if is_paid else code
+                if is_paid:
+                    totals["ol"] += days
+                    leave_label = f"OL ({code})"
+                else:
+                    totals["absent"] += days
+                    totals["lwp"] += days
+                    leave_label = "ABSENT (LWP)"
+                rest = 1.0 - days  # other half of a half-day leave
+                if rest > 0:
+                    totals["present" if att and att.check_in_time else "absent"] += rest
                 st = "leave"
             elif st is None or st in ("on_leave", "lwp") or (curr in holiday_dates and st in ("absent", "late")):
                 st = "holiday" if curr in holiday_dates else "sunday" if curr.weekday() == 6 else "absent"
 
             if st == "holiday":
                 totals["holiday"] += 1
+            elif st in ("sunday", "weekly_off"):
+                totals["sunday"] += 1
             elif st in ("present", "late", "wfh", "on_duty"):
                 totals["present"] += 1
             elif st == "half_day":
@@ -808,11 +842,13 @@ class ReportService:
         ws.cell(row=summary_row, column=1, value="Summary").font = Font(bold=True, size=12)
         summary_items = [
             ("Present Days", totals["present"]),
-            ("Absent Days", totals["absent"]),
-            ("Late Days", totals["late"]),
+            ("Sundays", totals["sunday"]),
             ("Holidays", totals["holiday"]),
-            ("Paid Leave Days", totals["leave"]),
-            ("PWL Days", totals["pwl"]),
+            ("OL Days", totals["ol"]),
+            ("Absent Days", totals["absent"]),
+            ("  of which LWP", totals["lwp"]),
+            ("Late Days", totals["late"]),
+            ("Total Paid Days", totals["present"] + totals["sunday"] + totals["holiday"] + totals["ol"]),
             ("Total Working Hours", round(totals["hours"], 2)),
         ]
         for i, (label, value) in enumerate(summary_items):

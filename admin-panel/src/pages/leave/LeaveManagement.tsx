@@ -104,9 +104,6 @@ const CalendarGrid: React.FC<{ monthDate: Date; items: TeamCalendarItem[] }> = (
   );
 };
 
-// Muster-roll cell codes that are not leave; every other code is a leave type.
-const NON_LEAVE_CODES = new Set(["P", "L", "HD", "WFH", "OD", "HO", "WO", "Sunday", "A", "—"]);
-
 const MonthlyLeaveSummary: React.FC<{ companyId: number }> = ({ companyId }) => {
   const [monthValue, setMonthValue] = useState(() => {
     const now = new Date();
@@ -132,11 +129,10 @@ const MonthlyLeaveSummary: React.FC<{ companyId: number }> = ({ companyId }) => 
   const rows = (data?.rows ?? [])
     .map((row) => ({
       ...row,
-      details: Object.entries(row.days)
-        .filter(([, code]) => !NON_LEAVE_CODES.has(code))
+      details: Object.entries(row.leave_details ?? {})
         .sort(([a], [b]) => Number(a) - Number(b)),
     }))
-    .sort((a, b) => (b.total_leave + b.total_pwl) - (a.total_leave + a.total_pwl));
+    .sort((a, b) => (b.total_leave + b.total_lwp) - (a.total_leave + a.total_lwp));
 
   const cell: React.CSSProperties = { padding: "10px 8px", textAlign: "left" };
 
@@ -145,7 +141,7 @@ const MonthlyLeaveSummary: React.FC<{ companyId: number }> = ({ companyId }) => 
       <div className="card" style={{ padding: "16px 20px", display: "flex", gap: "16px", alignItems: "center", flexWrap: "wrap" }}>
         <input className="input" type="month" style={{ width: "180px" }} value={monthValue} onChange={(e) => setMonthValue(e.target.value)} />
         <span style={{ fontSize: "13px", color: "var(--color-text-secondary)" }}>
-          Only 1 paid leave (CL or SL) per month — the rest count as PWL. Approved leaves only.
+          Only 1 paid leave (CL or SL) per month shows as OL — every other leave that month is LWP and shows as A in the muster roll. Approved leaves only.
         </span>
       </div>
 
@@ -162,8 +158,8 @@ const MonthlyLeaveSummary: React.FC<{ companyId: number }> = ({ companyId }) => 
               <tr style={{ borderBottom: "1px solid var(--color-border)" }}>
                 <th style={cell}>Emp Code</th>
                 <th style={cell}>Name</th>
-                <th style={cell}>Paid Leave</th>
-                <th style={cell}>PWL</th>
+                <th style={cell}>OL (paid)</th>
+                <th style={cell}>LWP (A)</th>
                 <th style={cell}>Total</th>
                 <th style={cell}>Dates</th>
               </tr>
@@ -174,8 +170,8 @@ const MonthlyLeaveSummary: React.FC<{ companyId: number }> = ({ companyId }) => 
                   <td style={{ ...cell, fontWeight: 600 }}>{row.employee_code}</td>
                   <td style={cell}>{row.full_name}</td>
                   <td style={{ ...cell, fontWeight: 700, color: "#7C3AED" }}>{row.total_leave}</td>
-                  <td style={{ ...cell, fontWeight: 700, color: "#BE185D" }}>{row.total_pwl}</td>
-                  <td style={{ ...cell, fontWeight: 700 }}>{row.total_leave + row.total_pwl}</td>
+                  <td style={{ ...cell, fontWeight: 700, color: "#BE185D" }}>{row.total_lwp}</td>
+                  <td style={{ ...cell, fontWeight: 700 }}>{row.total_leave + row.total_lwp}</td>
                   <td style={{ ...cell, color: "var(--color-text-secondary)" }}>
                     {row.details.length ? row.details.map(([day, code]) => `${day}: ${code}`).join(", ") : "—"}
                   </td>

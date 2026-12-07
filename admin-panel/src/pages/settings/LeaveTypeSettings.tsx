@@ -69,7 +69,7 @@ const LeaveTypeSettings: React.FC = () => {
           </div>
           <div>
             <h1 style={{ fontFamily: "var(--font-display)", fontSize: "22px", fontWeight: 700, color: "var(--color-text-primary)" }}>Leave Types</h1>
-            <p style={{ fontSize: "13px", color: "var(--color-text-secondary)" }}>PL, SL, CL, Comp-Off, PWL and custom types</p>
+            <p style={{ fontSize: "13px", color: "var(--color-text-secondary)" }}>PL, SL, CL, Comp-Off, LWP and custom types</p>
           </div>
         </div>
         <button className="btn-primary" onClick={() => setShowForm((v) => !v)}><Plus size={15} /> Add Type</button>
